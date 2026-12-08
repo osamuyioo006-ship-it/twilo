@@ -1,0 +1,359 @@
+import asyncio
+import re
+import time
+import requests
+from datetime import datetime, timedelta
+from itertools import cycle
+from telethon import TelegramClient, events
+from telethon.tl.types import KeyboardButtonCopy
+
+API_ID = 37972535
+API_HASH = "e036f1ff4ec12b12b00ea8966827a74b"
+SESSION = "qr_test_session"
+BOT_USERNAME = "@Naijasmsonlinebot"   # bot that sends the verification code message
+BOT_TOKEN = "8360348188:AAFE5QV4t6qsSjYQg6hw_6jxvDpPyiPa5Os" 
+LOOPS = 6
+
+client = TelegramClient(SESSION, API_ID, API_HASH)              # your account
+bot = TelegramClient("control_bot_session", API_ID, API_HASH)   # control bot
+
+
+class C:
+    GREEN = "\033[92m"
+    YELLOW = "\033[93m"
+    RED = "\033[91m"
+    CYAN = "\033[96m"
+    BOLD = "\033[1m"
+    END = "\033[0m"
+
+
+def log(msg, color=C.CYAN):
+    print(f"{color}{msg}{C.END}")
+
+
+# ---- bulk SMS config (from the old script) ----
+FROM_NUMBERS = {"1": "+17372508034", "2": "+17372212163"}
+from_number_cycle = cycle(FROM_NUMBERS.values())
+
+SMS_BODIES = [
+    "sms_appointment_reminders", "sms_order_confirmation", "sms_event_notifications",
+    "sms_marketing_promotions", "sms_customer_support", "sms_delivery_updates",
+    "sms_2fa", "sms_internal_alerts",
+]
+FINAL_STATUSES = {"delivered", "failed", "undelivered"}
+
+twilio_cfg = None
+code_futures = {}          # digits(number) -> future, per-number instead of shared
+chat_state = {}
+STATE_AWAIT_CURL = "await_curl"
+STATE_READY = "ready"
+
+thread_counter = 0
+history = {}                # {"Monday": 12, ...}
+panel_start_time = None
+active_numbers = {}         # number -> chat_id
+
+
+def parse_twilio(text):
+    svc = re.search(r"Services/(VA\w+)", text)
+    auth = re.search(r"-u\s+[\"']?(AC\w+):(\w+)", text)
+    if not svc or not auth:
+        return None
+    return {"service_sid": svc.group(1), "account_sid": auth.group(1), "auth_token": auth.group(2)}
+
+
+def digits(s):
+    return re.sub(r"\D", "", s)
+
+
+def record_success(n=1):
+    day = datetime.now().strftime("%A")
+    history[day] = history.get(day, 0) + n
+
+
+# ---------------- Verify flow ----------------
+
+def send_verification(number):
+    base = f"https://verify.twilio.com/v2/Services/{twilio_cfg['service_sid']}"
+    r = requests.post(f"{base}/Verifications", data={"To": number, "Channel": "sms"},
+                      auth=(twilio_cfg["account_sid"], twilio_cfg["auth_token"]), timeout=15)
+    if r.ok:
+        return True, None, None
+    j = r.json()
+    return False, j.get("code"), j.get("message")
+
+
+def check_code(number, code):
+    base = f"https://verify.twilio.com/v2/Services/{twilio_cfg['service_sid']}"
+    r = requests.post(f"{base}/VerificationCheck", data={"To": number, "Code": code},
+                      auth=(twilio_cfg["account_sid"], twilio_cfg["auth_token"]), timeout=15)
+    if r.ok:
+        return True, None, None
+    j = r.json()
+    return False, j.get("code"), j.get("message")
+
+
+@client.on(events.NewMessage(from_users=BOT_USERNAME))
+async def handler(event):
+    text = event.raw_text
+    phone = re.search(r"📞\s*`?(\+?\d+)`?", text)
+    service = re.search(r"Service:\s*`?(\w+)`?", text)
+    if not phone or not service or service.group(1).lower() != "twverify":
+        return
+    fut = code_futures.get(digits(phone.group(1)))
+    if not fut or fut.done():
+        return
+    markup = event.message.reply_markup
+    if not markup:
+        return
+    for row in markup.rows:
+        for b in row.buttons:
+            if isinstance(b, KeyboardButtonCopy):
+                fut.set_result(b.copy_text)
+                return
+
+
+async def run_verify_test(chat_id, number, label):
+    key = digits(number)
+    fail_count = 0
+    for i in range(1, LOOPS + 1):
+        fut = asyncio.get_running_loop().create_future()
+        code_futures[key] = fut
+        log(f"[{label}][{number}] verify post{i} - sending...", C.YELLOW)
+        ok, err_code, err_msg = await asyncio.to_thread(send_verification, number)
+        if not ok:
+            fail_count += 1
+            log(f"[{label}][{number}] verify post{i} - send failed [{err_code}] {err_msg}", C.RED)
+            await bot.send_message(chat_id, f"[verify][{number}] post{i} - send failed\nError {err_code}: {err_msg}")
+            if fail_count >= 2:
+                await bot.send_message(chat_id, f"[verify][{number}] stopped after {fail_count} failures. Last error {err_code}: {err_msg}")
+                code_futures.pop(key, None)
+                return
+            continue
+        try:
+            code = await asyncio.wait_for(fut, timeout=60)
+        except asyncio.TimeoutError:
+            fail_count += 1
+            log(f"[{label}][{number}] verify post{i} - no code received", C.RED)
+            await bot.send_message(chat_id, f"[verify][{number}] post{i} - no code")
+            if fail_count >= 2:
+                await bot.send_message(chat_id, f"[verify][{number}] stopped after {fail_count} failures (no code).")
+                code_futures.pop(key, None)
+                return
+            continue
+        ok, err_code, err_msg = await asyncio.to_thread(check_code, number, code)
+        if not ok:
+            fail_count += 1
+            log(f"[{label}][{number}] verify post{i} - check failed [{err_code}] {err_msg}", C.RED)
+            await bot.send_message(chat_id, f"[verify][{number}] post{i} - check failed\nError {err_code}: {err_msg}")
+            if fail_count >= 2:
+                await bot.send_message(chat_id, f"[verify][{number}] stopped after {fail_count} failures. Last error {err_code}: {err_msg}")
+                code_futures.pop(key, None)
+                return
+            continue
+        log(f"[{label}][{number}] verify post{i} - done ({code})", C.GREEN)
+        await bot.send_message(chat_id, f"[verify][{number}] post{i} - done {code}")
+        record_success()
+    code_futures.pop(key, None)
+    log(f"[{label}][{number}] verify all run complete", C.BOLD + C.GREEN)
+    await bot.send_message(chat_id, f"[verify][{number}] all run complete")
+
+
+# ---------------- Bulk SMS flow ----------------
+
+def send_sms(number, body, from_number):
+    send_url = f"https://api.twilio.com/2010-04-01/Accounts/{twilio_cfg['account_sid']}/Messages.json"
+    try:
+        r = requests.post(send_url, auth=(twilio_cfg["account_sid"], twilio_cfg["auth_token"]),
+                          data={"To": number, "From": from_number, "Body": body}, timeout=30)
+        if not r.ok:
+            return "failed", None, r.status_code
+        data = r.json()
+        return check_sms_status(data.get("sid")), data.get("sid"), None
+    except requests.RequestException as e:
+        return "failed", None, str(e)
+
+
+def check_sms_status(message_sid):
+    status_url = f"https://api.twilio.com/2010-04-01/Accounts/{twilio_cfg['account_sid']}/Messages/{message_sid}.json"
+    last_status = "unknown"
+    for _ in range(3):
+        time.sleep(3)
+        try:
+            r = requests.get(status_url, auth=(twilio_cfg["account_sid"], twilio_cfg["auth_token"]), timeout=30)
+            if r.ok:
+                last_status = r.json().get("status", "unknown")
+                if last_status in FINAL_STATUSES:
+                    return last_status
+        except requests.RequestException:
+            pass
+    return last_status
+
+
+async def run_sms_test(chat_id, number, label):
+    from_number = next(from_number_cycle)
+    log(f"[{label}][{number}] bulk sms starting, from={from_number}", C.CYAN)
+    consecutive_failures = 0
+    sent_count = 0
+    for i, body in enumerate(SMS_BODIES, 1):
+        log(f"[{label}][{number}] bulk {i}/{len(SMS_BODIES)} sending '{body}'", C.YELLOW)
+        status, sid, err = await asyncio.to_thread(send_sms, number, body, from_number)
+        if status == "delivered":
+            consecutive_failures = 0
+            sent_count += 1
+            log(f"[{label}][{number}] bulk {i}/{len(SMS_BODIES)} delivered (sid {sid})", C.GREEN)
+            await bot.send_message(chat_id, f"[sms][{number}] {i}/{len(SMS_BODIES)} delivered")
+        else:
+            consecutive_failures += 1
+            log(f"[{label}][{number}] bulk {i}/{len(SMS_BODIES)} {status} err={err}", C.RED)
+            await bot.send_message(chat_id, f"[sms][{number}] {i}/{len(SMS_BODIES)} {status}")
+            if consecutive_failures >= 2:
+                log(f"[{label}][{number}] bulk stopped, message not dropping, try another number", C.RED + C.BOLD)
+                await bot.send_message(chat_id, f"[sms][{number}] stopped: message not dropping, try another number")
+                break
+    if sent_count:
+        record_success(sent_count)
+    log(f"[{label}][{number}] bulk sms complete ({sent_count} delivered)", C.BOLD + C.GREEN)
+    await bot.send_message(chat_id, f"[sms][{number}] complete ({sent_count} delivered)")
+
+
+async def run_both(chat_id, number):
+    global thread_counter
+    thread_counter += 2
+    label_a, label_b = f"thread{thread_counter-1}", f"thread{thread_counter}"
+    active_numbers[number] = chat_id
+    await bot.send_message(chat_id, f"Starting on {number} ({label_a} sms / {label_b} verify)")
+    await asyncio.gather(
+        run_sms_test(chat_id, number, label_a),
+        run_verify_test(chat_id, number, label_b),
+    )
+    active_numbers.pop(number, None)
+    if not active_numbers:
+        await bot.send_message(chat_id, "Send a number to test.")
+
+
+# ---------------- Bot commands ----------------
+
+MENU = (
+    "Commands:\n"
+    "/run - start (send a number to test)\n"
+    "/restart - clear config and start again\n"
+    "/quequ - show numbers currently running\n"
+    "/mark - set a 1h50m timer, pings 'time's up' when done\n"
+    "/history - weekly sms sent counts\n"
+    "/timeleft - time left on the 2-day panel renewal countdown\n"
+)
+
+
+@bot.on(events.NewMessage(pattern="/start"))
+async def start_handler(event):
+    chat_state[event.chat_id] = STATE_AWAIT_CURL
+    await event.respond("Welcome to Twilio test script. Please input your curl request.\n\n" + MENU)
+
+
+@bot.on(events.NewMessage(pattern="/restart"))
+async def restart_handler(event):
+    global twilio_cfg
+    twilio_cfg = None
+    chat_state[event.chat_id] = STATE_AWAIT_CURL
+    await event.respond("Config cleared. Please input your new curl request.")
+
+
+@bot.on(events.NewMessage(pattern="/run"))
+async def run_handler(event):
+    if twilio_cfg is None:
+        await event.respond("No config yet. Use /start first.")
+        return
+    chat_state[event.chat_id] = STATE_READY
+    await event.respond("Send a number to test.")
+
+
+@bot.on(events.NewMessage(pattern="/quequ"))
+async def quequ_handler(event):
+    if not active_numbers:
+        await event.respond("No numbers currently running.")
+    else:
+        await event.respond("Running: " + ", ".join(active_numbers.keys()))
+
+
+@bot.on(events.NewMessage(pattern="/mark"))
+async def mark_handler(event):
+    target = datetime.now() + timedelta(hours=1, minutes=50)
+    await event.respond(f"Timer set for {target.strftime('%H:%M:%S')} (1h50m from now).")
+
+    async def wait_and_ping(chat_id):
+        await asyncio.sleep(1 * 3600 + 50 * 60)
+        await bot.send_message(chat_id, "Time's up!")
+
+    asyncio.create_task(wait_and_ping(event.chat_id))
+
+
+@bot.on(events.NewMessage(pattern="/history"))
+async def history_handler(event):
+    if not history:
+        await event.respond("No successful sends recorded yet.")
+        return
+    lines = [f"{day} - {count} sms sent" for day, count in history.items()]
+    await event.respond("\n".join(lines))
+
+
+@bot.on(events.NewMessage(pattern="/timeleft"))
+async def timeleft_handler(event):
+    if panel_start_time is None:
+        await event.respond("Countdown hasn't started yet.")
+        return
+    remaining = timedelta(days=2) - (datetime.now() - panel_start_time)
+    if remaining.total_seconds() <= 0:
+        await event.respond("Time's up — go renew your panel.")
+        return
+    h, rem = divmod(int(remaining.total_seconds()), 3600)
+    m, _ = divmod(rem, 60)
+    await event.respond(f"Time left to renew panel: {h}h {m}m")
+
+
+@bot.on(events.NewMessage)
+async def message_handler(event):
+    global twilio_cfg
+    if event.raw_text.startswith("/"):
+        return
+    state = chat_state.get(event.chat_id)
+
+    if state == STATE_AWAIT_CURL:
+        cfg = parse_twilio(event.raw_text)
+        if not cfg:
+            await event.respond("Couldn't find the service SID or AC:token in that curl, try again.")
+            return
+        twilio_cfg = cfg
+        chat_state[event.chat_id] = STATE_READY
+        log(f"[CONFIG] Service SID: {cfg['service_sid']} | Account SID: {cfg['account_sid']} | Auth token: {cfg['auth_token']}", C.GREEN)
+        await event.respond(
+            "Twilio credentials gotten:\n"
+            f"  Service SID: {cfg['service_sid']}\n"
+            f"  Account SID: {cfg['account_sid']}\n"
+            f"  Auth token : {cfg['auth_token']}\n\n"
+            "Send a number to test."
+        )
+        return
+
+    if state == STATE_READY:
+        number = event.raw_text.strip()
+        if not re.fullmatch(r"\+234\d{10}", number):
+            await event.respond("Not a number, please retry. Must start with +234 and be 13 digits total.")
+            return
+        await event.respond(f"{number} received, starting now.")
+        asyncio.create_task(run_both(event.chat_id, number))
+        return
+
+    await event.respond("Send /start first.")
+
+
+async def main():
+    global panel_start_time
+    await client.start()
+    await bot.start(bot_token=BOT_TOKEN)
+    panel_start_time = datetime.now()
+    log("Bot is running.", C.BOLD + C.GREEN)
+    await asyncio.gather(client.run_until_disconnected(), bot.run_until_disconnected())
+
+
+asyncio.run(main())

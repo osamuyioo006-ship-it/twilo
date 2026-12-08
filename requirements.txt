@@ -1,0 +1,3 @@
+telethon>=1.36
+requests>=2.31
+colorama>=0.4.6
