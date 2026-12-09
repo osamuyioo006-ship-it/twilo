@@ -291,10 +291,15 @@ MENU = (
 
 
 async def do_start(event):
-    chat_state[event.chat_id] = STATE_AWAIT_CURL if twilio_cfg is None else STATE_READY
-    msg = "Please input your curl request.\n\n" + MENU if twilio_cfg is None else "Send a number to test."
-    await event.respond(msg, buttons=NAV_KEYBOARD)
-
+    if anything_running():
+        await event.respond(MENU, buttons=NAV_KEYBOARD)
+        return
+    if twilio_cfg is None:
+        chat_state[event.chat_id] = STATE_AWAIT_CURL
+        await event.respond("Welcome to Twilio test script. Please input your curl request.", buttons=NAV_KEYBOARD)
+    else:
+        chat_state[event.chat_id] = STATE_READY
+        await event.respond("Welcome to Twilio test script. Send a number to test.", buttons=NAV_KEYBOARD)
 
 async def do_quequ(event):
     lines = []
@@ -308,11 +313,15 @@ async def do_quequ(event):
 
 
 async def do_end(event):
-    running = list(active_sms.keys()) | set(verify_pending) if False else None
     all_numbers = list(dict.fromkeys(list(active_sms.keys()) + verify_pending))
 
     if not all_numbers:
-        await event.respond("Nothing running to end.")
+        if twilio_cfg is not None:
+            chat_state[event.chat_id] = STATE_READY
+            await event.respond("Nothing running — reset.\nSend a number to test.")
+        else:
+            chat_state[event.chat_id] = STATE_AWAIT_CURL
+            await event.respond("Nothing running — reset.\nPlease input your curl request.")
         return
 
     if len(all_numbers) == 1:
@@ -322,7 +331,6 @@ async def do_end(event):
     await event.respond(
         "Multiple numbers running — reply with the number to end:\n" + "\n".join(all_numbers)
     )
-
 
 async def stop_number(chat_id, number):
     stopped = False
