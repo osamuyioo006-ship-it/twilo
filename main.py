@@ -294,16 +294,10 @@ MENU = (
 
 
 async def do_start(event):
-    if anything_running():
-        await event.respond(MENU, buttons=NAV_KEYBOARD)
-        return
-    if twilio_cfg is None:
-        chat_state[event.chat_id] = STATE_AWAIT_CURL
-        await event.respond("Welcome to Twilio test script. Please input your curl request.", buttons=NAV_KEYBOARD)
-    else:
-        chat_state[event.chat_id] = STATE_READY
-        await event.respond("Welcome to Twilio test script. Send a number to test.", buttons=NAV_KEYBOARD)
-
+    await event.respond(
+        "Welcome to Twilio test script.\n\n" + MENU,
+        buttons=NAV_KEYBOARD
+    )
 async def do_quequ(event):
     lines = []
     if active_sms:
