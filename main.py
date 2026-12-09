@@ -29,7 +29,10 @@ def log(msg, color=C.CYAN):
     print(f"{color}{msg}{C.END}")
 
 
-NAV_KEYBOARD = [[Button.text("Start"), Button.text("Quequ")], [Button.text("End")]]
+NAV_KEYBOARD = [
+    [Button.text("Start", resize=True), Button.text("Quequ", resize=True)],
+    [Button.text("End", resize=True)],
+]
 
 FROM_NUMBERS = {"1": "+17372508034", "2": "+17372212163"}
 
