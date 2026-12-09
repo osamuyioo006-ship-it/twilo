@@ -9,7 +9,7 @@ API_ID = 37972535
 API_HASH = "e036f1ff4ec12b12b00ea8966827a74b"
 SESSION = "qr_test_session"
 BOT_USERNAME = "@Naijasmsonlinebot"   # bot that sends the verification code message
-BOT_TOKEN = "8360348188:AAFE5QV4t6qsSjYQg6hw_6jxvDpPyiPa5Os"ather token for the control bot
+BOT_TOKEN = "8360348188:AAFE5QV4t6qsSjYQg6hw_6jxvDpPyiPa5Os"#ather token for the control bot
 LOOPS = 6
 
 client = TelegramClient(SESSION, API_ID, API_HASH)              # your account
