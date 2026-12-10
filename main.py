@@ -359,10 +359,11 @@ async def restart_handler(event):
 @bot.on(events.NewMessage(pattern="/run"))
 async def run_handler(event):
     if twilio_cfg is None:
-        await event.respond("No config yet. Use /start first.")
-        return
-    chat_state[event.chat_id] = STATE_READY
-    await event.respond("Send a number to test.")
+        chat_state[event.chat_id] = STATE_AWAIT_CURL
+        await event.respond("Please input your curl request.")
+    else:
+        chat_state[event.chat_id] = STATE_READY
+        await event.respond("Send a number to test.")
 
 
 @bot.on(events.NewMessage(pattern="/quequ"))
