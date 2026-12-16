@@ -235,7 +235,7 @@ def check_sms_status(message_sid):
     for _ in range(3):
         time.sleep(3)
         try:
-            r = requests.get(status_url, auth=(twilio_cfg["account_sid"], twilio_cfg["auth_token"]), timeout=30)
+            r = requests.get(status_url, auth=(twilio_cfg["account_sid"], twilio_cfg["auth_token"]), timeout=10)
             if r.ok:
                 last_status = r.json().get("status", "unknown")
                 if last_status in FINAL_STATUSES:
