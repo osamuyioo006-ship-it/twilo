@@ -138,23 +138,25 @@ def check_code(number, code):
 
 @client.on(events.NewMessage(chats=GROUP_ID))
 async def handler(event):
-    text = event.raw_text
-    phone = re.search(r"📞\s*`?(\+?\d+)`?", text)
-    service = re.search(r"Service:\s*`?(\w+)`?", text)
-    if not phone or not service or service.group(1).lower() != "twverify":
-        return
-    fut = code_futures.get(digits(phone.group(1)))
-    if not fut or fut.done():
-        return
     markup = event.message.reply_markup
     if not markup:
         return
+    code = None
     for row in markup.rows:
         for b in row.buttons:
             copy_text = getattr(b, "copy_text", None)
             if copy_text:
-                fut.set_result(copy_text)
-                return
+                code = copy_text
+                break
+        if code:
+            break
+    if not code:
+        return
+
+    for fut in code_futures.values():
+        if not fut.done():
+            fut.set_result(code)
+            return
 
 async def run_verify_test(chat_id, number):
     key = digits(number)
