@@ -7,10 +7,11 @@ from telethon import TelegramClient, events, Button
 
 API_ID = 37972535
 API_HASH = "e036f1ff4ec12b12b00ea8966827a74b"
-SESSION = "qr_test_session"
+SESSION = "session"
 BOT_USERNAME = "@Naijasmsonlinebot"   # bot that sends the verification code message
 BOT_TOKEN = "8360348188:AAFE5QV4t6qsSjYQg6hw_6jxvDpPyiPa5Os"#ather token for the control bot
 LOOPS = 6
+GROUP_ID = -1005931395023
 
 client = TelegramClient(SESSION, API_ID, API_HASH)              # your account
 bot = TelegramClient("control_bot_session", API_ID, API_HASH)   # control bot
@@ -115,16 +116,28 @@ def check_code(number, code):
     return False, j.get("code"), j.get("message")
 
 
-@client.on(events.NewMessage(from_users=BOT_USERNAME))
+# @client.on(events.NewMessage(from_users=BOT_USERNAME))
+# async def handler(event):
+#     text = event.raw_text
+#     phone = re.search(r"📞\s*`?(\+?\d+)`?", text)
+#     service = re.search(r"Service:\s*`?(\w+)`?", text)
+#     if not phone or not service or service.group(1).lower() != "twverify":
+#         return
+#     fut = code_futures.get(digits(phone.group(1)))
+#     if not fut or fut.done():
+#         return
+#     markup = event.message.reply_markup
+#     if not markup:
+#         return
+#     for row in markup.rows:
+#         for b in row.buttons:
+#             copy_text = getattr(b, "copy_text", None)
+#             if copy_text:
+#                 fut.set_result(copy_text)
+#                 return
+
+@client.on(events.NewMessage(chats=GROUP_ID))
 async def handler(event):
-    text = event.raw_text
-    phone = re.search(r"📞\s*`?(\+?\d+)`?", text)
-    service = re.search(r"Service:\s*`?(\w+)`?", text)
-    if not phone or not service or service.group(1).lower() != "twverify":
-        return
-    fut = code_futures.get(digits(phone.group(1)))
-    if not fut or fut.done():
-        return
     markup = event.message.reply_markup
     if not markup:
         return
@@ -132,7 +145,8 @@ async def handler(event):
         for b in row.buttons:
             copy_text = getattr(b, "copy_text", None)
             if copy_text:
-                fut.set_result(copy_text)
+                code = copy_text
+                print(f"Code: {code}", flush=True)
                 return
 
 
