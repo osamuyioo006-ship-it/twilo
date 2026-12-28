@@ -167,7 +167,7 @@ async def run_verify_test(chat_id, number):
                     return
                 continue
             try:
-                code = await asyncio.wait_for(fut, timeout=60)
+                code = await asyncio.wait_for(fut, timeout=20)
             except asyncio.TimeoutError:
                 fail_count += 1
                 log(f"[verify][{number}] post{i} - no code received", C.RED)
